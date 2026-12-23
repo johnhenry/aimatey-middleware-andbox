@@ -32,7 +32,7 @@ import { formatResults, resultsToToolCalls } from './result-formatter.mjs';
  * @property {import('@johnhenry/andbox').createSandbox} [createSandbox] - andbox's `createSandbox` factory. If provided (and `sandbox` is not), the middleware creates the sandbox itself, wiring `tools`/`executeToolFn` in as capabilities.
  * @property {object} [sandboxOptions] - Extra options merged into the `createSandbox()` call when using the `createSandbox` factory (e.g. `importMap`, `policy`, `onConsole`). Any `capabilities` here are merged with (and can override) the tool-derived ones.
  * @property {Array<{name: string, description?: string, parameters?: object}>} tools - Tool definitions
- * @property {(name: string, params: object) => Promise<any>} executeToolFn - Tool execution function
+ * @property {(name: string, params: object, options: {signal?: AbortSignal}) => Promise<any>} executeToolFn - Tool execution function. `options.signal` is andbox's per-call AbortSignal (aborted on timeout, abort, dispose).
  * @property {number} [maxResultLength=4096] - Max characters per result
  * @property {string[]} [codeLanguages] - Code block languages to execute
  * @property {number} [timeoutMs=30000] - Execution timeout
@@ -102,7 +102,15 @@ export function createCodeExecutionMiddleware(options) {
   // `sandbox` is used as-is.
   let sandboxPromise = sandbox ? Promise.resolve(sandbox) : null;
   function getSandbox() {
-    if (!sandboxPromise) sandboxPromise = buildSandbox();
+    if (!sandboxPromise) {
+      const pending = buildSandbox();
+      sandboxPromise = pending;
+      // A creation that fails must not be cached, or every later turn would
+      // fail with the same error: the next turn tries again.
+      pending.catch(() => {
+        if (sandboxPromise === pending) sandboxPromise = null;
+      });
+    }
     return sandboxPromise;
   }
 
@@ -141,8 +149,16 @@ export function createCodeExecutionMiddleware(options) {
           }
           code = autoAwait(code);
 
-          // Prepend tool stubs
-          const fullCode = preamble + '\n' + code;
+          // Prepend tool stubs. The block runs in its own async function so
+          // that, whether it returns or falls off the end, `__tools.settle()`
+          // runs after it: that waits for tool calls the block started but
+          // never awaited, and throws if one of them failed.
+          const fullCode = `${preamble}
+const __result = await (async () => {
+${code}
+})();
+await __tools.settle();
+return __result;`;
 
           // Collect console output
           const consoleOutput = [];
