@@ -67,8 +67,8 @@ const middleware = createCodeExecutionMiddleware({
   timeoutMs: 30000,
 });
 
-// Use with aimatey
-// bridge.use(middleware);
+// Use with an aimatey Bridge (see "Using with an aimatey Bridge" below)
+// bridge.use(toBridgeMiddleware(middleware), { name: 'andbox' });
 ```
 
 If you need full control over the sandbox (custom `importMap`, `policy`,
@@ -105,29 +105,39 @@ response text produced by the rest of the chain lives at
 where text blocks are `{ type: 'text', text }`) -- returned by `await
 next()`, not read off `context`.
 
-A small adapter bridges the two shapes:
+`toBridgeMiddleware()` bridges the two shapes:
 
 ```js
-function adaptAfterMiddleware(oldMiddleware) {
-  return async function legacyAfterAdapter(context, next) {
-    const response = await next();
-    const text = typeof response.message.content === 'string'
-      ? response.message.content
-      : response.message.content.map(b => (b.type === 'text' ? b.text : '')).join('');
-    const result = await oldMiddleware.after({ content: text });
-    return { ...response, message: { ...response.message, content: result.content } };
-  };
-}
+import { createCodeExecutionMiddleware, toBridgeMiddleware } from '@johnhenry/aimatey-middleware-andbox';
 
-bridge.use(adaptAfterMiddleware(middleware), { name: 'andbox' });
+const middleware = createCodeExecutionMiddleware({ createSandbox, tools, executeToolFn });
+bridge.use(toBridgeMiddleware(middleware), { name: 'andbox' });
 ```
 
-This keeps `createCodeExecutionMiddleware()` itself free of any dependency
-on aimatey-core's specific `context`/`IRChatResponse` shapes (per the
-[Family](#family) section below) while still giving you a drop-in for
-`bridge.use()`. If you need `_codeResults`/`_toolCalls`/`_resultSummary`
-downstream, read them off `result` in the adapter above instead of
-discarding it.
+The function it returns awaits `next()`, runs the reply text through
+`middleware.after()`, and -- when a code block ran -- returns the response
+with the reply text replaced by the prose (code blocks removed), a blank
+line, and the result summary (`_cleanText` + `_resultSummary`), so the
+caller sees what the code printed instead of the code. A reply with no
+executable block is returned unchanged. With block content, the text blocks
+are joined with a newline to find the code, then replaced by one text block;
+blocks of other types are kept.
+
+Two options change what happens with the results:
+
+```js
+bridge.use(toBridgeMiddleware(middleware, {
+  // build the reply text yourself
+  formatContent: (result) => `[tool results]\n${result._resultSummary}`,
+  // read _codeResults / _toolCalls / _cleanText / _resultSummary
+  onResult: (result, context) => { log(result._codeResults); },
+}), { name: 'andbox' });
+```
+
+It covers the non-streaming chain (`bridge.use()`) only; a streamed reply is
+not intercepted. `createCodeExecutionMiddleware()` itself stays free of any
+dependency on aimatey-core's `context`/`IRChatResponse` shapes (per the
+[Family](#family) section below).
 
 ## API
 
@@ -143,7 +153,7 @@ Creates an aimatey middleware object with an `after` hook.
 | `sandbox` | `Sandbox` | one of `createSandbox`/`sandbox` required | A pre-built andbox sandbox instance. Must already have been created with `capabilities: toolsToCapabilities(tools, executeToolFn)` -- capabilities cannot be added after creation. |
 | `sandboxOptions` | `object` | `{}` | Extra options merged into `createSandbox()` when using the `createSandbox` factory (e.g. `importMap`, `policy`, `onConsole`). Any `capabilities` here are merged with (and can override) the tool-derived ones. |
 | `tools` | `Array<{name, description?, parameters?}>` | *required* | Tool definitions |
-| `executeToolFn` | `(name, params) => Promise<any>` | *required* | Function to execute tools |
+| `executeToolFn` | `(name, params, { signal }) => Promise<any>` | *required* | Function to execute tools. `params` is the single argument the code passed. `signal` is andbox's per-call `AbortSignal`: it aborts when the sandbox Worker is terminated while the call is in flight (a timeout, or the sandbox being disposed). |
 | `maxResultLength` | `number` | `4096` | Max characters per result |
 | `codeLanguages` | `string[]` | `['js','javascript','tool_code','python','py','']` | Languages to execute |
 | `timeoutMs` | `number` | `30000` | Execution timeout in ms |
@@ -178,14 +188,57 @@ The middleware attaches the following properties to the response:
 - `_codeResults` -- Array of `{code, output, error?}` for each executed
   block. `output` holds captured `console`/`print()` output; if the block
   threw, `error` is set *and* `output` still holds whatever the block
-  printed before the throw, so partial output isn't lost.
+  printed before the throw, so partial output isn't lost. `error` is also
+  set when a tool call the block started but never awaited failed (see
+  below).
 - `_toolCalls` -- Synthetic tool call entries
 - `_cleanText` -- Response text with code blocks stripped
 - `_resultSummary` -- Formatted summary string
 
+#### How code calls tools
+
+Each tool is a function in the block's scope that takes **one argument**,
+the params object, and returns a promise: `await save_file({ path, content })`.
+
+- **Extra arguments are dropped, and Python keyword arguments are not
+  adapted.** `save_file("a.txt", "hi")` calls the tool with `"a.txt"` as its
+  params; `save_file(path="a.txt", content="hi")` is two JavaScript
+  assignments, and the tool again gets only `"a.txt"`. Tell the model to pass
+  a single object.
+- **Tool calls are not auto-awaited** (only `print()` and `browser_*()`
+  are). `const r = fetch_data({ url }); print(r.ok)` prints `undefined`,
+  because `r` is a promise. Tell the model to `await` tool calls.
+- **A tool call the block never awaited still counts.** After a block
+  finishes, the middleware waits for the tool calls it started and did not
+  await, `.then()`, `.catch()` or hand to `print()`/`Promise.all()`; if one
+  of them failed, the block is reported with that `error` (its `output` is
+  kept). A failure the block handled itself (`try`/`catch`, `.catch()`) is
+  not reported.
+- **A tool whose name is not a JavaScript identifier is called by an
+  alias.** Characters an identifier cannot hold become `_` (`get-weather` →
+  `get_weather(...)`, `fs.read` → `fs_read(...)`), and a reserved word or a
+  name starting with a digit gets a leading `_` (`delete` → `_delete(...)`).
+  If the alias is already another tool's function name, the tool has no
+  function. Every tool is also reachable by its real name through
+  `host.call('get-weather', params)`. Describe the tool to the model by the
+  name it has to write.
+
+### `toBridgeMiddleware(middleware, options?)`
+
+Wrap the object returned by `createCodeExecutionMiddleware()` as an
+aimatey-core `bridge.use()` middleware function. Options: `formatContent(result)`
+and `onResult(result, context)`. See [Using with an aimatey Bridge](#using-with-an-aimatey-bridge).
+
 ### `extractCodeBlocks(text)`
 
 Extract fenced code blocks from text. Returns `Array<{lang, code}>`.
+
+A fence opens on a line that starts (after optional indentation) with three
+or more backticks or tildes, and closes on a later line holding only a fence
+of the same character, at least as long. `lang` is the first word of the
+opening fence's info string, lower-cased (`js` for ```` ```js title="a" ````,
+`c++` for ```` ```c++ ````, `''` for a bare fence). A fence that is never
+closed is not a block, and text outside a fence is never returned as code.
 
 ### `stripCodeBlocks(text)`
 
@@ -197,9 +250,11 @@ Convert Python patterns to JavaScript equivalents: `True`/`False`/`None`;
 f-strings, including multiple placeholders per string and dotted/indexed
 placeholders (`f"{o.city}"`, `f"{items[0]}"`); full-line `#` comments; and
 simple `for x in y:` loops (rewritten to `for (const x of y) { ... }`,
-brace-closed by indentation, including nested loops). A block that already
-contains a real `${...}` template literal is left untouched rather than
-risk rewriting it into `$${...}`.
+brace-closed by indentation, including nested loops). Rewriting is per
+string literal: a real backtick template literal (with or without its own
+`${...}`) is left untouched even when an f-string in the same block is
+rewritten, and so are the contents of ordinary `"..."`/`'...'` strings
+(`"None of the above"` keeps its `None`).
 
 Only expression-level and these specific statement-level Python-isms are
 handled -- other Python control flow (`if`/`elif`/`else`, `while`, `def`,
@@ -211,14 +266,24 @@ comments, and flat/nested `for...in` loops.
 ### `autoAwait(code, asyncFnPatterns?)`
 
 Insert `await` before common async calls (`print()`, `browser_*()`, and custom patterns).
+Only calls are touched: a match in a string or a comment, a method call
+(`obj.print()`) and a declaration (`function print() {}`) are left alone.
+The middleware calls it with no custom patterns, so declared tools are not
+auto-awaited.
 
 ### `toolsToCapabilities(tools, executeToolFn)`
 
-Convert tool definitions to an object of callable async functions.
+Convert tool definitions to an object of callable async functions. Each
+calls `executeToolFn(name, params, { signal })`, where `signal` is the
+`this.signal` andbox runs the capability with.
 
 ### `toolsToPreamble(tools)`
 
-Generate JavaScript code that declares function stubs for each tool.
+Generate JavaScript code that declares function stubs for each tool (under
+an alias when the name is not an identifier, see
+[How code calls tools](#how-code-calls-tools)), a `print()` helper, and
+`__tools`, whose `settle()` waits for tool calls the code never awaited and
+throws if one failed.
 
 ### `formatResults(results, maxResultLength?)`
 
@@ -261,9 +326,12 @@ trust.
   [Security model](https://github.com/johnhenry/andbox#security-model)
   section for the full, current list, in short: a Worker is not a
   security boundary. andbox 0.1.0 removes the ambient network APIs (`fetch`,
-  `WebSocket`, `Worker`, `importScripts`, ...) from the worker's global scope
-  and refuses remote `sandboxImport()` URLs unless you list the host in
-  `sandboxOptions.allowedImportHosts`, but this is hardening, not
+  `WebSocket`, `Worker`, `importScripts`, ...) from the worker's global scope.
+  Remote `sandboxImport()` URLs depend on the andbox version: 0.1.0 refuses
+  them unless the host is in `sandboxOptions.allowedImportHosts`; 0.1.1 and
+  later **allow them from any host unless you pass `allowedImportHosts`**
+  (then only the listed hosts, and `[]` denies all). Set it explicitly. Either
+  way this is hardening, not
   containment: the platform `import()` operator, timing channels and (under
   Node) `process`/`require` stay reachable. This
   middleware inherits every item on that list -- it does not add its own
@@ -272,9 +340,16 @@ trust.
   host-side effect a capability call already triggered.** If `executeToolFn`
   has a real side effect (a write, an API call) in flight when `timeoutMs`
   fires, that side effect still completes on the host even though the
-  Worker is killed (andbox 0.0.10 aborts a per-call `AbortSignal`, but this
-  middleware does not yet pass that signal on to `executeToolFn`). Design `executeToolFn` implementations with real side
-  effects to be idempotent and/or cancellable.
+  Worker is killed, unless `executeToolFn` stops it: the middleware passes
+  andbox's per-call `AbortSignal` as `executeToolFn(name, params, { signal })`,
+  and it aborts when the Worker is terminated. Cancellation is cooperative --
+  a tool that ignores `signal` runs to completion. Design `executeToolFn`
+  implementations with real side effects to be idempotent and/or cancellable.
+- **Which text runs is decided by the fences, not by this package.** Every
+  fenced block whose language is in `codeLanguages` is executed, and the
+  default list includes the bare fence (`''`). Text outside a fence, and a
+  block in a language you did not list, is never executed; narrow
+  `codeLanguages` if the model's replies quote code that should not run.
 - **You still need OS-level isolation for adversarial input.** Wiring
   `executeToolFn` into the sandbox (as this package now does correctly)
   lets you *organize* which tools well-behaved LLM-generated code can call,
@@ -294,7 +369,8 @@ sandbox on the other.
 
 - **[`@johnhenry/aimatey`](https://github.com/johnhenry/aimatey)** -- this
   package ships an aimatey middleware object (an `after` hook returned by
-  `createCodeExecutionMiddleware()`) meant to be passed to `bridge.use()`.
+  `createCodeExecutionMiddleware()`) and `toBridgeMiddleware()`, which turns
+  it into the function `bridge.use()` takes.
   It depends on aimatey's middleware interface shape, **not** on any
   specific backend or frontend adapter -- any aimatey `Bridge` can use it.
 - **[`@johnhenry/andbox`](https://github.com/johnhenry/andbox)** -- the

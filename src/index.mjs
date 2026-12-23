@@ -5,6 +5,7 @@
  */
 
 export { createCodeExecutionMiddleware } from './middleware.mjs';
+export { toBridgeMiddleware } from './bridge-adapter.mjs';
 export { extractCodeBlocks, stripCodeBlocks } from './code-extractor.mjs';
 export { adaptPythonisms, autoAwait } from './code-adapter.mjs';
 export { toolsToCapabilities, toolsToPreamble } from './tool-injector.mjs';

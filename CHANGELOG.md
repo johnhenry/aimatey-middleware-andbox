@@ -2,6 +2,51 @@
 
 > Previously published as `ai-matey-middleware-andbox`, last unscoped version `0.1.1`.
 
+## Unreleased
+
+Fixes from the 2026-12 audit.
+
+- **Only fenced code runs.** `extractCodeBlocks()` / `stripCodeBlocks()` now
+  read fences line by line. A fence whose language is not a plain word
+  (`c++`, `shell-session`, `objective-c`) used not to be seen as an opener,
+  so its closing fence was taken for the start of a bare block and the prose
+  after it was executed. Also recognised now: `~~~` fences, a space before
+  the language, and info strings (`js title="a"`, language `js`). A fence
+  must open and close on a line of its own; one that is never closed is not
+  a block.
+- `adaptPythonisms()` no longer rewrites ordinary string literals:
+  `["elf", "b"]`, `print("if", "x")` and `"None of the above is True"` come
+  through unchanged. Only a real `f"..."`/`f'...'` is converted, and
+  `True`/`False`/`None` are replaced outside strings only.
+- A tool call the block started but never awaited is no longer reported as a
+  success when it failed: after each block the middleware waits for such
+  calls and reports the first failure as the block's `error` (output kept).
+  Failures the block handled itself are not reported.
+- A tool whose name is not a JavaScript identifier (`get-weather`,
+  `fs.read`, `delete`) no longer breaks every block with a `SyntaxError`: it
+  is callable under an alias (`get_weather`, `fs_read`, `_delete`) and by
+  `host.call(name, params)`.
+- `autoAwait()` leaves non-calls alone: `obj.print(1)`, `function print(x) {}`
+  and a `print()` in a comment are no longer rewritten.
+- A failed sandbox creation is no longer cached: the next turn tries again
+  instead of failing with the first error until `resetSandbox()`.
+- `executeToolFn` is called with a third argument, `{ signal }`: andbox's
+  per-call `AbortSignal`, aborted when the sandbox Worker is terminated
+  (timeout, dispose) while the call is in flight (#19).
+- New `toBridgeMiddleware(middleware, options?)`: wraps the `{ after }`
+  object as an aimatey-core `bridge.use()` middleware and returns the prose
+  plus the result summary. The adapter previously printed in the README
+  returned the original reply, code included, and dropped the results.
+- README: the Usage comment and the Family section no longer say the object
+  can be passed to `bridge.use()` directly; remote `sandboxImport()` is
+  described per andbox version (allowed by default since andbox 0.1.1);
+  `adaptPythonisms` no longer claims a block with `${...}` is left untouched;
+  new "How code calls tools" section (one object argument, Python keyword
+  arguments are not adapted, tools are not auto-awaited).
+- `toolsToPreamble()` output changed shape: tool stubs are plain functions
+  returning a tracked promise (was `async function`), and it defines a
+  `__tools` helper.
+
 ## 0.0.5 (2026-10-08)
 
 - Add `test/real-andbox.test.mjs` (#12): 15 tests against the real

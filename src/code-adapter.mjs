@@ -38,28 +38,74 @@ const FOR_HEADER_RE = /^(\s*)for\s+([A-Za-z_$][\w$]*)\s+in\s+(.+):[ \t]*$/;
  * @returns {string}
  */
 export function adaptPythonisms(code) {
-  let adapted = code;
-  // True/False/None → true/false/null
-  adapted = adapted.replace(/\bTrue\b/g, 'true');
-  adapted = adapted.replace(/\bFalse\b/g, 'false');
-  adapted = adapted.replace(/\bNone\b/g, 'null');
-  // f"..." or f'...' → template literals, rewriting every {name},
-  // {o.city}, {items[0]} placeholder within that same match to ${...} in
-  // one step. Only text actually captured as an f-string's contents is
-  // ever touched -- a real backtick template literal elsewhere in the
-  // block (including one containing its own ${...}) is never matched by
-  // either pattern, so it's left completely alone.
-  adapted = adapted.replace(/f"([^"]*?)"/g, (_full, inner) =>
-    '`' + inner.replace(PLACEHOLDER_RE, '${$1}') + '`'
-  );
-  adapted = adapted.replace(/f'([^']*?)'/g, (_full, inner) =>
-    '`' + inner.replace(PLACEHOLDER_RE, '${$1}') + '`'
-  );
+  // Walk the code one string literal at a time. Text outside string literals
+  // gets True/False/None → true/false/null; an f-string (`f"..."` / `f'...'`,
+  // where the `f` is not the tail of an identifier or of another string's
+  // contents) becomes a template literal, with every {name}, {o.city},
+  // {items[0]} placeholder rewritten to ${...} in the same step; every other
+  // string literal -- including a real backtick template literal with its
+  // own ${...} -- is copied through byte for byte.
+  let adapted = '';
+  let plainStart = 0;
+  let i = 0;
+  while (i < code.length) {
+    const quote = code[i];
+    if (quote !== '"' && quote !== "'" && quote !== '`') {
+      i++;
+      continue;
+    }
+    const end = findStringEnd(code, i);
+    if (end === -1) {
+      // Unterminated (an apostrophe in a comment, say): not a string.
+      i++;
+      continue;
+    }
+    const isFString = quote !== '`' && code[i - 1] === 'f' && !/[\w$]/.test(code[i - 2] ?? '');
+    adapted += adaptKeywords(code.slice(plainStart, isFString ? i - 1 : i));
+    adapted += isFString
+      ? '`' + code.slice(i + 1, end - 1).replace(PLACEHOLDER_RE, '${$1}') + '`'
+      : code.slice(i, end);
+    i = end;
+    plainStart = end;
+  }
+  adapted += adaptKeywords(code.slice(plainStart));
   // `# comment` (full-line only) → `// comment`
   adapted = adapted.replace(/^([ \t]*)#(.*)$/gm, '$1//$2');
   // simple `for x in y:` blocks → JS for-of loops with braces
   adapted = adaptForLoops(adapted);
   return adapted;
+}
+
+// True/False/None → true/false/null, for text outside string literals.
+function adaptKeywords(text) {
+  return text
+    .replace(/\bTrue\b/g, 'true')
+    .replace(/\bFalse\b/g, 'false')
+    .replace(/\bNone\b/g, 'null');
+}
+
+/**
+ * Index just past the string literal that opens at `start`, or -1 when it is
+ * not closed. `'...'` and `"..."` must close on the same line; a backtick
+ * string may span lines. Backslash escapes are skipped.
+ *
+ * @param {string} code
+ * @param {number} start - index of the opening quote
+ * @returns {number}
+ */
+function findStringEnd(code, start) {
+  const quote = code[start];
+  for (let i = start + 1; i < code.length; i++) {
+    const ch = code[i];
+    if (ch === '\\') {
+      i++;
+    } else if (ch === quote) {
+      return i + 1;
+    } else if (ch === '\n' && quote !== '`') {
+      return -1;
+    }
+  }
+  return -1;
 }
 
 /**
@@ -108,44 +154,56 @@ function adaptForLoops(code) {
 /**
  * Auto-insert `await` before async calls that the model forgot to await.
  * Handles: print(...), browser_*(...), and custom function names.
- * Only adds await if not already preceded by await.
+ * Only adds await if not already preceded by await, and only for a call:
+ * a match inside a string literal or a comment, a method call
+ * (`obj.print()`) and a function declaration (`function print() {}`) are
+ * left alone.
  *
  * @param {string} code
  * @param {string[]} [asyncFnPatterns] - Additional function name patterns to auto-await
  * @returns {string}
  */
 export function autoAwait(code, asyncFnPatterns = []) {
-  // Skip matches inside string literals (single, double, backtick)
-  const stringPattern = /(['"`])(?:(?!\1|\\).|\\.)*\1/g;
-  const stringRanges = [];
-  let m;
-  while ((m = stringPattern.exec(code)) !== null) {
-    stringRanges.push([m.index, m.index + m[0].length]);
-  }
-  function inString(idx) {
-    return stringRanges.some(([s, e]) => idx >= s && idx < e);
-  }
-
-  // await before print() calls — skip if inside string
-  code = code.replace(/(?<!\bawait\s+)(\bprint\s*\()/g, (match, p1, offset) => {
-    if (inString(offset)) return match;
-    return 'await ' + p1;
-  });
+  // await before print() calls
+  code = insertAwait(code, /()(?<!\bawait\s+)(\bprint\s*\()/g);
 
   // await before browser_* tool calls at statement level
-  code = code.replace(/(^|;\s*)(?!await\s)(browser_\w+\s*\()/gm, (match, p1, p2, offset) => {
-    if (inString(offset)) return match;
-    return p1 + 'await ' + p2;
-  });
+  code = insertAwait(code, /(^|;\s*)(?!await\s)(browser_\w+\s*\()/gm);
 
   // Auto-await additional patterns
   for (const pattern of asyncFnPatterns) {
-    const re = new RegExp(`(?<!\\bawait\\s+)(\\b${pattern}\\s*\\()`, 'g');
-    code = code.replace(re, (match, p1, offset) => {
-      if (inString(offset)) return match;
-      return 'await ' + p1;
-    });
+    code = insertAwait(code, new RegExp(`()(?<!\\bawait\\s+)(\\b${pattern}\\s*\\()`, 'g'));
   }
 
   return code;
+}
+
+// String literals (single, double, backtick) and comments: text in which a
+// match is not a call.
+const NON_CODE_RE = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|(['"`])(?:(?!\1|\\).|\\.)*\1/g;
+
+/**
+ * Put `await ` before every call matched by `re`, whose two capture groups
+ * are (text to keep before the call)(the call up to its opening paren).
+ *
+ * @param {string} code
+ * @param {RegExp} re
+ * @returns {string}
+ */
+function insertAwait(code, re) {
+  const ranges = [];
+  for (const m of code.matchAll(NON_CODE_RE)) {
+    ranges.push([m.index, m.index + m[0].length]);
+  }
+  return code.replace(re, (match, prefix, call, offset) => {
+    const callStart = offset + prefix.length;
+    if (ranges.some(([s, e]) => callStart >= s && callStart < e)) return match;
+    const before = code.slice(0, callStart);
+    // `obj.print(` / `obj?.print(` is a method of something else (but
+    // `...print(` is a spread of the call).
+    if (/(?<!\.\.)\.\s*$/.test(before)) return match;
+    // `function print(` / `function* print(` declares, it does not call.
+    if (/\bfunction\s*\*?\s*$/.test(before)) return match;
+    return prefix + 'await ' + call;
+  });
 }

@@ -9,7 +9,7 @@
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createSandbox } from '@johnhenry/andbox';
-import { createCodeExecutionMiddleware } from '../src/index.mjs';
+import { createCodeExecutionMiddleware, toBridgeMiddleware } from '../src/index.mjs';
 import { toolsToCapabilities } from '../src/tool-injector.mjs';
 
 const created = [];
@@ -166,5 +166,123 @@ describe('real andbox: sandbox lifetime', () => {
     });
     const r = await mw.after(fence('await add({ a: 1, b: 2 })'));
     assert.match(r._codeResults[0].error, /Unknown capability/);
+  });
+});
+
+describe('real andbox: only fenced code in an executable language runs', () => {
+  it('does not run prose that follows a fence in another language', async () => {
+    const { mw, calls } = make();
+    const r = await mw.after({
+      content: 'Run:\n```shell-session\n$ ls\n```\nawait add({ a: 1, b: 2 })\n```js\nprint("real")\n```\n',
+    });
+    assert.deepEqual(calls, []);
+    assert.equal(r._codeResults.length, 1);
+    assert.equal(r._codeResults[0].code, 'print("real")');
+    assert.equal(r._codeResults[0].output, 'real');
+  });
+
+  it('leaves ordinary strings alone in a python block', async () => {
+    const { mw } = make();
+    const r = await mw.after(fence('print("half", "done")\nprint("None of the above is True", None)', 'python'));
+    assert.equal(r._codeResults[0].error, undefined);
+    assert.equal(r._codeResults[0].output, 'half done\nNone of the above is True null');
+  });
+});
+
+describe('real andbox: tool calls the block did not await', () => {
+  const failing = () => make({
+    tools: [{ name: 'del' }],
+    executeToolFn: async () => { throw new Error('permission denied'); },
+  });
+
+  it('reports the failure and keeps the output', async () => {
+    const { mw } = failing();
+    const r = await mw.after(fence('del({ id: 1 }); print("deleted")'));
+    assert.equal(r._codeResults[0].output, 'deleted');
+    assert.match(r._codeResults[0].error, /permission denied/);
+    assert.equal(r._toolCalls[0]._result.success, false);
+  });
+
+  it('does not report a failure the block caught, and the sandbox stays usable', async () => {
+    const { mw } = failing();
+    const r = await mw.after(fence(
+      'try { await del({ id: 1 }); } catch (e) { print("caught"); }\nawait del({ id: 2 }).catch(() => console.log("handled"));'
+    ));
+    assert.equal(r._codeResults[0].error, undefined);
+    assert.equal(r._codeResults[0].output, 'caught\nhandled');
+    const again = await mw.after(fence('print("still here")'));
+    assert.equal(again._codeResults[0].output, 'still here');
+  });
+
+  it('waits for an un-awaited call that succeeds', async () => {
+    const { mw, calls } = make();
+    const r = await mw.after(fence('add({ a: 1, b: 2 });\nreturn "done";'));
+    assert.equal(r._codeResults[0].error, undefined);
+    assert.equal(r._codeResults[0].output, 'done');
+    assert.deepEqual(calls, [['add', { a: 1, b: 2 }]]);
+  });
+});
+
+describe('real andbox: tool names', () => {
+  it('a tool whose name is not a JS identifier is callable under its alias and by host.call', async () => {
+    const calls = [];
+    const { mw } = make({
+      tools: [{ name: 'get-weather' }],
+      executeToolFn: async (name, params) => { calls.push([name, params]); return 'sunny'; },
+    });
+    const r = await mw.after(fence(
+      'print(await get_weather({ city: "Oslo" }));\nprint(await host.call("get-weather", { city: "Cairo" }));'
+    ));
+    assert.equal(r._codeResults[0].error, undefined);
+    assert.equal(r._codeResults[0].output, 'sunny\nsunny');
+    assert.deepEqual(calls, [['get-weather', { city: 'Oslo' }], ['get-weather', { city: 'Cairo' }]]);
+  });
+});
+
+describe('real andbox: cancellation (#19)', () => {
+  it("passes andbox's per-call AbortSignal to executeToolFn; it aborts when the block times out", async () => {
+    let signal;
+    const { mw } = make({
+      tools: [{ name: 'slow' }],
+      timeoutMs: 300,
+      executeToolFn: (_name, _params, options) => {
+        signal = options.signal;
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
+        });
+      },
+    });
+    const r = await mw.after(fence('await slow({});'));
+    assert.match(r._codeResults[0].error, /timed out|timeout/i);
+    assert.ok(signal instanceof AbortSignal);
+    assert.equal(signal.aborted, true);
+  });
+});
+
+describe('real andbox: sandbox creation failure', () => {
+  it('is retried on the next turn instead of being cached', async () => {
+    let attempts = 0;
+    const { mw } = make({
+      createSandbox: async (opts) => {
+        if (attempts++ === 0) throw new Error('boom once');
+        return trackedCreateSandbox(opts);
+      },
+    });
+    await assert.rejects(mw.after(fence('print(1)')), /boom once/);
+    const r = await mw.after(fence('print(await add({ a: 1, b: 2 }))'));
+    assert.equal(r._codeResults[0].output, '3');
+    assert.equal(attempts, 2);
+  });
+});
+
+describe('real andbox: toBridgeMiddleware', () => {
+  it('folds real execution results into the reply text', async () => {
+    const { mw } = make();
+    const bridged = toBridgeMiddleware(mw);
+    const out = await bridged({}, async () => ({
+      message: { role: 'assistant', content: 'Adding.\n```js\nprint(await add({ a: 2, b: 3 }));\n```' },
+      finishReason: 'stop',
+    }));
+    assert.equal(out.message.content, 'Adding.\n\nResult: 5');
   });
 });
