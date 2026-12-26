@@ -1,6 +1,6 @@
 {
   "name": "@johnhenry/aimatey-middleware-andbox",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "description": "aimatey middleware for code-based tool execution via andbox sandbox",
   "type": "module",
   "main": "./src/index.mjs",
