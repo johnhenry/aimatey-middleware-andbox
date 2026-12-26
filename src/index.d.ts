@@ -23,8 +23,8 @@ export interface CodeBlock {
  * `~~~` fences, etc. `lang` is the first word of the opening fence's info
  * string. Returns only what CommonMark reads as a fenced block, and leaves out
  * a block whose beginning or end is not clear (never closed, in a block quote,
- * holding a line that begins or ends with a fence as long as its own, or bare
- * after a fence that opened no block).
+ * holding a line that begins or ends with a fence as long as its own, or
+ * following a fence that opened no block).
  */
 export declare function extractCodeBlocks(text: string): CodeBlock[];
 

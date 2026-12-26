@@ -247,9 +247,13 @@ clear about where it begins or ends:
 - it is in a block quote;
 - one of its lines begins or ends with a fence as long as its own (put a
   longer fence around code that contains fences);
+- it follows an HTML line such as `<br>` or `<details>` without a blank line
+  between, or it is indented by four or more spaces beyond the text around it;
 - it is a bare fence, and an earlier fence of the same character opened no
   block, for example because it follows other text on its line. The closing
   line of that fence is a bare fence too, and what follows it is not code.
+  The next block after such a fence can be left out too, even if it names a
+  language.
 
 ### `stripCodeBlocks(text)`
 

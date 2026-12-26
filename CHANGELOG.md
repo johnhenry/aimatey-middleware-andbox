@@ -11,7 +11,9 @@ Fixes from the 2026-12 audit.
   closing fence for the start of a bare block and returned the prose after it
   as code. In 0.0.5 and earlier this happened with a language that is not a
   plain word (`c++`, `shell-session`, `objective-c`), with an info string
-  (`js title="a"`), and with a backtick after the language. Fences are now
+  (`js title="a"`), and with a backtick after the language, but also after a
+  block that was never closed, after code that itself holds three backticks,
+  and after a line ending with inline code in three backticks. Fences are now
   read the way CommonMark reads them, in list items, block quotes and HTML
   blocks too. A fence that opens no block (`Run this: ` and then the fence
   on the same line, or a backtick in the info string) is remembered: a bare
@@ -56,9 +58,12 @@ Fixes from the 2026-12 audit.
     after other text on its line; one in a block quote; one that holds a line
     beginning or ending with a fence as long as its own (such as closing
     backticks after the last line of code); one in a list item whose closing
-    fence is not indented like the item's text; and, after a fence that opened
-    no block, a bare one. Put the fences on lines of their own, name the
-    language, and use a longer fence around code that contains fences.
+    fence is not indented like the item's text; one that follows an HTML line
+    such as `<br>` or `<details>` without a blank line between; one indented by
+    four or more spaces beyond the text around it; and, after a fence that
+    opened no block, the next block (even with a language) and every later bare
+    one. Put the fences on lines of their own, leave a blank line after HTML,
+    name the language, and use a longer fence around code that contains fences.
   - A block that used to look successful can now carry an `error`, when a tool
     call it did not `await` failed.
   - If you check the text of `toolsToPreamble()`, update the check. If you run
