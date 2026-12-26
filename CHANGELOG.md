@@ -2,7 +2,7 @@
 
 > Previously published as `ai-matey-middleware-andbox`, last unscoped version `0.1.1`.
 
-## Unreleased
+## 0.0.6 (2026-12-26)
 
 Fixes from the 2026-12 audit.
 
@@ -46,6 +46,15 @@ Fixes from the 2026-12 audit.
 - `toolsToPreamble()` output changed shape: tool stubs are plain functions
   returning a tracked promise (was `async function`), and it defines a
   `__tools` helper.
+- **Upgrading:** `^0.0.5` matches only `0.0.5`; change the range to `^0.0.6`.
+  - A fence needs a line of its own. A block that opens after other text on the
+    line, or whose closing backticks follow the last line of code, used to run
+    and is now left in the text.
+  - A block that used to look successful can now carry an `error`, when a tool
+    call it did not `await` failed.
+  - If you check the text of `toolsToPreamble()`, update the check. If you run
+    it in your own sandbox, add `await __tools.settle()` after the code to get
+    the same error reporting; without it the stubs work as before.
 
 ## 0.0.5 (2026-10-08)
 
