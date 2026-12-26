@@ -6,14 +6,19 @@
 
 Fixes from the 2026-12 audit.
 
-- **Only fenced code runs.** `extractCodeBlocks()` / `stripCodeBlocks()` now
-  read fences line by line. A fence whose language is not a plain word
-  (`c++`, `shell-session`, `objective-c`) used not to be seen as an opener,
-  so its closing fence was taken for the start of a bare block and the prose
-  after it was executed. Also recognised now: `~~~` fences, a space before
-  the language, and info strings (`js title="a"`, language `js`). A fence
-  must open and close on a line of its own; one that is never closed is not
-  a block.
+- **Security: text outside a code block could be executed.** When
+  `extractCodeBlocks()` did not see that a fence opens a block, it took the
+  closing fence for the start of a bare block and returned the prose after it
+  as code. In 0.0.5 and earlier this happened with a language that is not a
+  plain word (`c++`, `shell-session`, `objective-c`), with an info string
+  (`js title="a"`), and with a backtick after the language. Fences are now
+  read the way CommonMark reads them, in list items, block quotes and HTML
+  blocks too. A fence that opens no block (`Run this: ` and then the fence
+  on the same line, or a backtick in the info string) is remembered: a bare
+  fence after it may be its closing line, so what follows is not returned.
+- `extractCodeBlocks()` / `stripCodeBlocks()` also recognise `~~~` fences, a
+  space before the language, info strings (`js title="a"`, language `js`),
+  and a fence right after a list marker (`- `, `1. `).
 - `adaptPythonisms()` no longer rewrites ordinary string literals:
   `["elf", "b"]`, `print("if", "x")` and `"None of the above is True"` come
   through unchanged. Only a real `f"..."`/`f'...'` is converted, and
@@ -47,9 +52,13 @@ Fixes from the 2026-12 audit.
   returning a tracked promise (was `async function`), and it defines a
   `__tools` helper.
 - **Upgrading:** `^0.0.5` matches only `0.0.5`; change the range to `^0.0.6`.
-  - A fence needs a line of its own. A block that opens after other text on the
-    line, or whose closing backticks follow the last line of code, used to run
-    and is now left in the text.
+  - Some blocks that used to run are now left in the text: a block that opens
+    after other text on its line; one in a block quote; one that holds a line
+    beginning or ending with a fence as long as its own (such as closing
+    backticks after the last line of code); one in a list item whose closing
+    fence is not indented like the item's text; and, after a fence that opened
+    no block, a bare one. Put the fences on lines of their own, name the
+    language, and use a longer fence around code that contains fences.
   - A block that used to look successful can now carry an `error`, when a tool
     call it did not `await` failed.
   - If you check the text of `toolsToPreamble()`, update the check. If you run

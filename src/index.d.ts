@@ -20,9 +20,11 @@ export interface CodeBlock {
 /**
  * Extract fenced code blocks from LLM text output.
  * Matches any fenced code block: ```js, ```tool_code, ```python, bare ```,
- * `~~~` fences, etc. A fence opens and closes on a line of its own (after
- * optional indentation); `lang` is the first word of the opening fence's
- * info string. A fence that is never closed is not a block.
+ * `~~~` fences, etc. `lang` is the first word of the opening fence's info
+ * string. Returns only what CommonMark reads as a fenced block, and leaves out
+ * a block whose beginning or end is not clear (never closed, in a block quote,
+ * holding a line that begins or ends with a fence as long as its own, or bare
+ * after a fence that opened no block).
  */
 export declare function extractCodeBlocks(text: string): CodeBlock[];
 

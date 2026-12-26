@@ -181,6 +181,17 @@ describe('real andbox: only fenced code in an executable language runs', () => {
     assert.equal(r._codeResults[0].output, 'real');
   });
 
+  it('does not run prose that follows a fence which opened no block', async () => {
+    for (const opener of ['- ```js', '1. ```js', 'Run this: ```js', '- ```text', '```js `a`']) {
+      const { mw, calls } = make();
+      const r = await mw.after({
+        content: `${opener}\nprint("x")\n\`\`\`\nDangerous:\n    await add({ a: 1, b: 2 })\n\`\`\`\nprint("y")\n\`\`\`\n`,
+      });
+      assert.deepEqual(calls, [], opener);
+      assert.deepEqual((r._codeResults ?? []).filter((c) => c.code.includes('Dangerous')), [], opener);
+    }
+  });
+
   it('leaves ordinary strings alone in a python block', async () => {
     const { mw } = make();
     const r = await mw.after(fence('print("half", "done")\nprint("None of the above is True", None)', 'python'));

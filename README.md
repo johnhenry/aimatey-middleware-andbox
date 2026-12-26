@@ -233,12 +233,23 @@ and `onResult(result, context)`. See [Using with an aimatey Bridge](#using-with-
 
 Extract fenced code blocks from text. Returns `Array<{lang, code}>`.
 
-A fence opens on a line that starts (after optional indentation) with three
-or more backticks or tildes, and closes on a later line holding only a fence
-of the same character, at least as long. `lang` is the first word of the
-opening fence's info string, lower-cased (`js` for ```` ```js title="a" ````,
-`c++` for ```` ```c++ ````, `''` for a bare fence). A fence that is never
-closed is not a block, and text outside a fence is never returned as code.
+Fences are read the way CommonMark reads them: three or more backticks or
+tildes at the start of a line (indented by up to three spaces, or after list
+markers), closed on a later line by only a fence of the same character, at
+least as long. `lang` is the first word of the opening fence's info string,
+lower-cased (`js` for ```` ```js title="a" ````, `c++` for ```` ```c++ ````,
+`''` for a bare fence).
+
+Because these blocks are executed, a block is left out when the text is not
+clear about where it begins or ends:
+
+- it is never closed, or its list item ends before it is closed;
+- it is in a block quote;
+- one of its lines begins or ends with a fence as long as its own (put a
+  longer fence around code that contains fences);
+- it is a bare fence, and an earlier fence of the same character opened no
+  block, for example because it follows other text on its line. The closing
+  line of that fence is a bare fence too, and what follows it is not code.
 
 ### `stripCodeBlocks(text)`
 
@@ -347,7 +358,7 @@ trust.
   implementations with real side effects to be idempotent and/or cancellable.
 - **Which text runs is decided by the fences, not by this package.** Every
   fenced block whose language is in `codeLanguages` is executed, and the
-  default list includes the bare fence (`''`). Text outside a fence, and a
+  default list includes the bare fence (`''`). Text outside a block, and a
   block in a language you did not list, is never executed; narrow
   `codeLanguages` if the model's replies quote code that should not run.
 - **You still need OS-level isolation for adversarial input.** Wiring
